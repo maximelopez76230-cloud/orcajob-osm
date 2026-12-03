@@ -1,0 +1,50 @@
+# Copie hebdomadaire d'OpenStreetMap pour Orcajob (L'onde de choc) : établissements qui publient un e-mail ou un site,
+# rangés par département. Tourne sur les ordinateurs gratuits de GitHub, publie les fichiers dans la version « donnees ».
+# Données ODbL : « © les contributeurs d'OpenStreetMap ». Aucune donnée de candidat, aucun secret.
+name: Copie OpenStreetMap par departement
+on:
+  schedule:
+    - cron: '17 2 * * 1'   # chaque lundi vers 3 h 17 (heure de Paris)
+  workflow_dispatch:       # bouton « Run workflow » pour lancer à la main
+permissions:
+  contents: write
+concurrency: osm
+jobs:
+  copie:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Installer osmium
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+      - name: Telecharger la carte de France
+        run: curl -fsSL --retry 3 --retry-delay 60 -A 'OrcajobVague/1.0 (+https://orcajob.fr)' -o france.osm.pbf https://download.geofabrik.de/europe/france-latest.osm.pbf && ls -lh france.osm.pbf
+      - name: Trier et ranger par departement
+        run: |
+          set -euo pipefail
+          mkdir -p sortie
+          osmium tags-filter --omit-referenced france.osm.pbf nwr/shop nwr/craft nwr/office nwr/healthcare \
+            nwr/amenity=pharmacy,restaurant,cafe,bar,fast_food,dentist,doctors,veterinary,clinic,kindergarten,childcare,driving_school,car_wash,fuel \
+            -f opl,add_metadata=false -o - \
+            | node osm-build.mjs sortie
+          test -s sortie/_bilan.json
+          cat sortie/_bilan.json
+          ls sortie | wc -l
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view donnees >/dev/null 2>&1 || gh release create donnees --title "Donnees OSM par departement" \
+            --notes "Extrait d'OpenStreetMap (© les contributeurs d'OpenStreetMap, licence ODbL), mis a jour chaque semaine."
+          gh release upload donnees sortie/*.json --clobber
+          # Garde une trace dans le dépôt : ça montre la date de la dernière copie et garde la tâche hebdomadaire active.
+          cp sortie/_bilan.json bilan.json
+          git config user.name "orcajob-robot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bilan.json
+          git commit -m "Copie OSM du $(date -u +%F)" || true
+          git push
